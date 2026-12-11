@@ -38,9 +38,13 @@ final class NativeDirectory implements DirectoryInterface
             throw new InvalidArgumentException('Use one explicit ldap:// or ldaps:// server URL.');
         }
 
-        if ($baseDn === '' || $bindDn === '' || $bindPassword === '') {
+        if ($baseDn === '') {
+            throw new InvalidArgumentException('LDAP requires a search base.');
+        }
+
+        if (($bindDn === '') !== ($bindPassword === '')) {
             throw new InvalidArgumentException(
-                'LDAP requires a search base and non-anonymous service credentials.',
+                'Set both LDAP search credentials or leave both empty for anonymous search.',
             );
         }
 
@@ -77,12 +81,13 @@ final class NativeDirectory implements DirectoryInterface
         $connection = $this->connect();
 
         try {
-            $entry = $this->search($connection, $this->usernameAttribute, $username);
-            if (!$entry) {
+            $entry  = $this->search($connection, $this->usernameAttribute, $username);
+            $userDn = $entry['dn'] ?? null;
+            if (!is_string($userDn) || $userDn === '') {
                 return null;
             }
 
-            if (!@ldap_bind($connection, $entry['dn'], $password)) {
+            if (!@ldap_bind($connection, $userDn, $password)) {
                 return null;
             }
 
@@ -147,7 +152,7 @@ final class NativeDirectory implements DirectoryInterface
             }
 
             if (!@ldap_bind($connection, $this->bindDn, $this->bindPassword)) {
-                throw new RuntimeException('LDAP service authentication failed.');
+                throw new RuntimeException('LDAP search bind failed.');
             }
 
             return $connection;
