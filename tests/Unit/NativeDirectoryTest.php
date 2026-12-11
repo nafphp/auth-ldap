@@ -5,16 +5,13 @@ declare(strict_types=1);
 namespace Tests\Unit;
 
 use InvalidArgumentException;
+use Naf\Auth\Ldap\LdapFixture;
 use Naf\Auth\Ldap\NativeDirectory;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
-/**
- * What a directory connection accepts before it ever opens one.
- *
- * Construction validates configuration and contacts nothing, so every case here
- * runs without a directory anywhere near it.
- */
 final class NativeDirectoryTest extends TestCase
 {
     private string $caFile;
@@ -47,6 +44,7 @@ final class NativeDirectoryTest extends TestCase
     {
         return [
             'ldaps'                => [[]],
+            'anonymous search'     => [['bindDn' => '', 'bindPassword' => '']],
             'ldap with trailing /' => [['url' => 'ldap://directory.example.test/']],
             'shortest timeout'     => [['timeout' => 1]],
             'longest timeout'      => [['timeout' => 30]],
@@ -71,7 +69,7 @@ final class NativeDirectoryTest extends TestCase
             'query string'         => [['url' => 'ldaps://directory?filter=uid']],
             'fragment'             => [['url' => 'ldaps://directory#fragment']],
             'empty base DN'        => [['baseDn' => '']],
-            'anonymous bind'       => [['bindDn' => '']],
+            'empty bind DN'        => [['bindDn' => '']],
             'empty bind password'  => [['bindPassword' => '']],
             'invalid username'     => [['usernameAttribute' => 'uid)(objectClass=*']],
             'invalid subject'      => [['subjectAttribute' => 'entryUUID)']],
@@ -96,5 +94,53 @@ final class NativeDirectoryTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
 
         new NativeDirectory(...$this->configuration(['caFile' => $this->caFile . '.missing']));
+    }
+
+    public static function anonymousLookupLogins(): array
+    {
+        return [
+            'correct password' => ['account-password', 'immutable-uuid'],
+            'wrong password'   => ['wrong', null],
+            'empty password'   => ['', null],
+        ];
+    }
+
+    #[DataProvider('anonymousLookupLogins')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testAnonymousLookupStillRequiresAUserBind(string $password, ?string $expectedSubject): void
+    {
+        require __DIR__ . '/../Fixtures/LdapFunctions.php';
+
+        $directory     = new NativeDirectory(...$this->configuration(['bindDn' => '', 'bindPassword' => '']));
+        $expectedBinds = $password === '' ? [] : [['', ''], [LdapFixture::USER_DN, $password]];
+
+        self::assertSame($expectedSubject, $directory->authenticate('alice', $password));
+        self::assertSame($expectedBinds, LdapFixture::$binds);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testSubjectLookupCanUseAnAnonymousBind(): void
+    {
+        require __DIR__ . '/../Fixtures/LdapFunctions.php';
+
+        $directory = new NativeDirectory(...$this->configuration(['bindDn' => '', 'bindPassword' => '']));
+
+        self::assertTrue($directory->hasSubject('immutable-uuid'));
+        self::assertSame([['', '']], LdapFixture::$binds);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testAnEntryWithoutAUserDnCannotAuthenticate(): void
+    {
+        require __DIR__ . '/../Fixtures/LdapFunctions.php';
+
+        $directory            = new NativeDirectory(...$this->configuration(['bindDn' => '', 'bindPassword' => '']));
+        LdapFixture::$entryDn = '';
+
+        self::assertNull($directory->authenticate('alice', 'account-password'));
+        self::assertSame([['', '']], LdapFixture::$binds);
     }
 }
