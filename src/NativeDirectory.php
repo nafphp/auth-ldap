@@ -23,6 +23,7 @@ final class NativeDirectory implements DirectoryInterface
         private string $subjectAttribute = 'entryUUID',
         private string $allowedFilter = '(objectClass=inetOrgPerson)',
         private int $timeout = 5,
+        private ?PosixGroup $requiredGroup = null,
     ) {
         $urlParts = parse_url($url);
         if (
@@ -168,11 +169,41 @@ final class NativeDirectory implements DirectoryInterface
         $escapedValue = ldap_escape($value, '', LDAP_ESCAPE_FILTER);
         $filter       = '(&' . $this->allowedFilter . '(' . $attribute . '=' . $escapedValue . '))';
 
+        $attributes = [$this->subjectAttribute];
+        if ($this->requiredGroup !== null && strtolower($this->subjectAttribute) !== 'uid') {
+            $attributes[] = 'uid';
+        }
+
+        $entry = $this->findOne($connection, $this->baseDn, $filter, $attributes);
+        if ($entry === null || $this->requiredGroup === null) {
+            return $entry;
+        }
+
+        // Resolve membership as the search account, before binding as the user.
+        // Login aliases and immutable session subjects need the same canonical uid.
+        $uid = $entry['uid'][0] ?? null;
+        if (($entry['uid']['count'] ?? 0) !== 1 || !is_string($uid) || $uid === '') {
+            return null;
+        }
+
+        $group = $this->findOne(
+            $connection,
+            $this->requiredGroup->baseDn,
+            $this->requiredGroup->filterForUid($uid),
+            ['1.1'], // Only test existence. Never fetch the membership list.
+        );
+
+        return $group === null ? null : $entry;
+    }
+
+    /** @param list<string> $attributes */
+    private function findOne(Connection $connection, string $baseDn, string $filter, array $attributes): ?array
+    {
         $result = @ldap_search(
             $connection,
-            $this->baseDn,
+            $baseDn,
             $filter,
-            [$this->subjectAttribute],
+            $attributes,
             0,
             2,
             $this->timeout,
@@ -182,6 +213,11 @@ final class NativeDirectory implements DirectoryInterface
         }
 
         try {
+            // Size or time limits can return a partial result with just one entry.
+            if (!ldap_parse_result($connection, $result, $code) || $code !== 0) {
+                throw new RuntimeException('LDAP search incomplete.');
+            }
+
             $entries = ldap_get_entries($connection, $result);
             if (!is_array($entries) || ($entries['count'] ?? 0) !== 1) {
                 return null;
